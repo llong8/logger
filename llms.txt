@@ -1,0 +1,228 @@
+# @multi-agent/logger - LLM 指南
+
+本文档指导 LLM（如 Claude、GPT、Qwen 等）如何使用 @multi-agent/logger 日志系统：
+1. 安装和基础使用
+2. 编写代码时如何添加日志
+3. 通过日志定位和调试问题
+
+---
+
+## 安装
+
+```bash
+npm install @multi-agent/logger
+# or
+bun add @multi-agent/logger
+```
+
+## 基础使用
+
+```typescript
+import { createLogger } from '@multi-agent/logger'
+
+const logger = createLogger({
+  name: 'my-agent',    // Agent 名称
+  logDir: './logs',    // 日志目录
+  level: 'info'        // 日志级别：debug < info < warn < error
+})
+
+logger.info('收到任务', { traceId, requirement: '...' })
+logger.error('处理失败', { traceId, error: err.message })
+```
+
+---
+
+## 编写代码时添加日志
+
+### 何时添加日志
+
+| 场景 | 级别 | 示例 |
+|------|------|------|
+| 请求入口/出口 | `info` | 收到任务、任务完成 |
+| 关键状态变化 | `info` | Agent 选择结果、流程分支 |
+| 外部调用前后 | `info` | 调用其他 Agent、API 请求 |
+| 异常和错误 | `error` | 捕获的异常、失败情况 |
+| 潜在问题 | `warn` | 重试、降级、超时预警 |
+| 调试信息 | `debug` | 详细参数、中间状态 |
+
+### 必须记录的信息
+
+```typescript
+// 1. 始终传递 traceId
+logger.info('收到任务', { traceId, requirement: '...' })
+
+// 2. 记录关键输入参数
+logger.info('开始处理', { traceId, requirement: params.requirement })
+
+// 3. 记录决策结果
+logger.info('选择完成', { traceId, selected: 'chat-agent', reason: '文本生成任务' })
+
+// 4. 记录错误详情
+logger.error('处理失败', { traceId, error: err.message, stack: err.stack })
+```
+
+### 日志消息编写规范
+
+```typescript
+// ✅ 好的日志消息：描述动作 + 结构化数据
+logger.info('Agent 调用完成', { traceId, target: 'chat-agent', duration: 1234 })
+
+// ❌ 避免：字符串拼接
+logger.info(`调用 chat-agent 耗时 ${duration}ms`)
+
+// ❌ 避免：无意义的消息
+logger.info('done')
+logger.info('here')
+```
+
+### 代码模板
+
+```typescript
+import { createLogger } from '@multi-agent/logger'
+
+const logger = createLogger({ name: 'my-agent', logDir: './logs' })
+
+const handler = async (params, ctx) => {
+  const traceId = ctx.metadata.get('x-trace-id')
+  const startTime = Date.now()
+
+  // 入口日志
+  logger.info('收到任务', { traceId, requirement: params.requirement })
+
+  try {
+    // 关键步骤日志
+    logger.info('开始处理', { traceId, step: 'process' })
+
+    const result = await doSomething(params)
+
+    // 出口日志
+    logger.info('任务完成', {
+      traceId,
+      duration: Date.now() - startTime,
+      resultSize: result.length
+    })
+
+    return result
+  } catch (err) {
+    // 错误日志
+    logger.error('处理失败', {
+      traceId,
+      error: err.message,
+      params
+    })
+    throw err
+  }
+}
+```
+
+---
+
+## 日志分析与调试
+
+### 日志文件位置
+
+```
+{logDir}/{agent-name}.jsonl    # 结构化日志（推荐分析）
+{logDir}/{agent-name}.log      # 传统格式（setupLogger 生成）
+```
+
+默认 logDir 为 `./logs`，示例：
+
+```
+./logs/host-agent.jsonl
+./logs/chat-agent.jsonl
+./logs/frontend-agent.jsonl
+```
+
+### JSONL 格式说明
+
+每行一条 JSON 日志，便于 grep 和解析：
+
+```json
+{"ts":"2025-12-21T10:30:45.123Z","level":"info","agent":"host-agent","traceId":"tr_abc123","msg":"收到任务","data":{"requirement":"..."}}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `ts` | ISO 时间戳 |
+| `level` | 日志级别：debug/info/warn/error |
+| `agent` | Agent 名称（含子模块如 `host-agent:selector`） |
+| `traceId` | 链路追踪 ID，用于关联同一请求的所有日志 |
+| `msg` | 日志消息 |
+| `data` | 结构化数据 |
+
+### 常用查询命令
+
+**跨平台说明**：
+- **Linux/macOS/WSL/Git Bash**：使用 `grep`
+- **Windows PowerShell**：使用 `Select-String`（别名 `sls`）
+- **Windows CMD**：使用 `findstr`
+
+```bash
+# Linux/macOS - 按 traceId 追踪完整链路
+grep "tr_abc123" ./logs/*.jsonl
+
+# 跨多个 Agent 追踪
+grep "tr_abc123" ./logs/host-agent.jsonl ./logs/chat-agent.jsonl
+
+# 只看错误日志
+grep '"level":"error"' ./logs/host-agent.jsonl
+
+# 看警告和错误
+grep -E '"level":"(warn|error)"' ./logs/host-agent.jsonl
+
+# 按 Agent/模块过滤
+grep '"agent":"host-agent:selector"' ./logs/host-agent.jsonl
+
+# 最近的错误
+tail -100 ./logs/host-agent.jsonl | grep '"level":"error"'
+
+# 搜索特定关键词
+grep "任务完成" ./logs/*.jsonl
+```
+
+```powershell
+# Windows PowerShell - 等效命令
+Select-String "tr_abc123" ./logs/*.jsonl
+Select-String '"level":"error"' ./logs/host-agent.jsonl
+Get-Content ./logs/host-agent.jsonl | Select-String '"level":"error"'
+```
+
+```cmd
+# Windows CMD - 等效命令
+findstr "tr_abc123" .\logs\*.jsonl
+findstr "level\":\"error" .\logs\host-agent.jsonl
+```
+
+### 问题排查流程
+
+1. **定位错误**：`grep '"level":"error"' ./logs/*.jsonl`
+2. **获取 traceId**：从错误日志中提取 traceId
+3. **追踪链路**：`grep "tr_xxx" ./logs/*.jsonl | sort`
+4. **分析上下文**：查看错误前后的日志
+
+### 日志分析示例
+
+**场景**：用户报告任务执行失败
+
+```bash
+# Step 1: 找到错误
+$ grep '"level":"error"' ./logs/host-agent.jsonl
+{"ts":"2025-12-21T10:35:22.456Z","level":"error","agent":"host-agent","traceId":"tr_xyz789","msg":"Agent 调用失败","data":{"error":"connection refused","target":"chat-agent"}}
+
+# Step 2: 用 traceId 追踪完整链路
+$ grep "tr_xyz789" ./logs/*.jsonl
+./logs/host-agent.jsonl:{"ts":"2025-12-21T10:35:20.123Z","level":"info","agent":"host-agent","traceId":"tr_xyz789","msg":"收到用户请求","data":{"requirement":"写一篇文章"}}
+./logs/host-agent.jsonl:{"ts":"2025-12-21T10:35:21.234Z","level":"info","agent":"host-agent:selector","traceId":"tr_xyz789","msg":"选择 Agent","data":{"selected":"chat-agent"}}
+./logs/host-agent.jsonl:{"ts":"2025-12-21T10:35:22.456Z","level":"error","agent":"host-agent","traceId":"tr_xyz789","msg":"Agent 调用失败","data":{"error":"connection refused","target":"chat-agent"}}
+
+# 结论：chat-agent 服务未启动或连接被拒绝
+```
+
+### 最佳实践
+
+1. **优先使用 JSONL 文件** - 结构化格式更易解析
+2. **从 traceId 入手** - 追踪完整请求链路
+   - 如果没有 traceId，可通过时间戳、错误消息关键词、或 `requestId` 等其他标识符定位
+3. **关注时间顺序** - 使用 `sort` 按时间排序日志
+4. **结合多个 Agent 日志** - 跨 Agent 问题需要查看多个日志文件
